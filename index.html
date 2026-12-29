@@ -892,7 +892,7 @@ function doPost(e) {
       const password = document.getElementById('login-password').value;
       const submitBtn = document.getElementById('login-submit-btn');
 
-      if (username === 'admin' && password === 'admin123') {
+      if (username === 'admin' && password === 'admin1@') {
         currentUser = { username: 'admin', name: 'Administrator', role: 'Admin', isAdmin: true };
         saveJSON(STORAGE_KEYS.session, currentUser);
         initApp();
