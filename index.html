@@ -853,12 +853,22 @@ function doPost(e) {
     ];
 
     const DEFAULT_CONFIG = {
-      locationName: 'Outlet Utama',
-      lat: -6.4816,
-      lng: 106.8541,
-      radius: 100,
-      sheetUrl: 'https://script.google.com/macros/s/AKfycbzDaAFHnlac0iBWGJX7PhPRhGxAt-38RSVdAlYaq9JKWuhzibTQpzCpXGmfBIE-eK4g/exec'
-    };
+  locationName: 'Bakso Mamina Rajadesa',
+  lat: -7,18258,
+  lng: 108,430666,
+  radius: 50,
+  sheetUrl: 'https://script.google.com/macros/s/AKfycbwaFH5_j7qQjMcGRp6jx13GDA6g8kwbKr9oHzbcVWb46zH7t15nGXbnHH076GUun0q/exec'
+};
+
+function getConfig() {
+  const saved = loadJSON(STORAGE_KEYS.config, {}) || {};
+  const cleanSavedUrl = String(saved.sheetUrl || '').trim();
+  return {
+    ...DEFAULT_CONFIG,
+    ...saved,
+    sheetUrl: cleanSavedUrl || DEFAULT_CONFIG.sheetUrl
+  };
+}
 
     let currentUser = null;
     let lastLocationCheck = { allowed: false, distance: null, lat: null, lng: null };
