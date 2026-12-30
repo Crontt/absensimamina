@@ -515,6 +515,8 @@
                 <pre id="apps-script-code" class="max-h-56 w-full overflow-auto rounded-xl bg-slate-900 p-3 text-[11px] leading-relaxed text-emerald-300">const SHEET_KARYAWAN = 'Karyawan';
 const SHEET_ABSENSI = 'Absensi';
 const SHEET_GAJI = 'Rekap_Gaji';
+const SHEET_CONFIG = 'Pengaturan';
+const SHEET_PAYROLL_META = 'Gaji_Meta';
 
 function jsonResponse(obj) {
   return ContentService
@@ -560,7 +562,9 @@ function doGet(e) {
     return jsonResponse({
       status: 'ok',
       employees: readEmployees(),
-      logs: readLogs()
+      logs: readLogs(),
+      config: readConfig(),
+      payrollMeta: readPayrollMeta()
     });
   } catch (err) {
     return jsonResponse({ status: 'error', message: err.toString() });
@@ -601,6 +605,7 @@ function readLogs() {
     const dateStr = formatDateCell(r[1]);
     if (!dateStr) continue;
     list.push({
+      id: i + 1,
       date: dateStr,
       time: formatTimeCell(r[2]),
       username: String(r[3] || '').trim().toLowerCase(),
@@ -611,6 +616,80 @@ function readLogs() {
     });
   }
   return list.reverse();
+}
+
+function readConfig() {
+  const sheet = getOrCreateSheet(SHEET_CONFIG, ['Key', 'Value']);
+  const lastRow = sheet.getLastRow();
+  const cfg = {};
+  if (lastRow &lt; 2) return cfg;
+  const rows = sheet.getRange(2, 1, lastRow - 1, 2).getValues();
+  for (let i = 0; i &lt; rows.length; i++) {
+    const k = String(rows[i][0] || '').trim();
+    if (!k) continue;
+    cfg[k] = rows[i][1];
+  }
+  return cfg;
+}
+
+function upsertConfig(key, value) {
+  const sheet = getOrCreateSheet(SHEET_CONFIG, ['Key', 'Value']);
+  const lastRow = sheet.getLastRow();
+  if (lastRow &gt;= 2) {
+    const keys = sheet.getRange(2, 1, lastRow - 1, 1).getValues();
+    for (let i = 0; i &lt; keys.length; i++) {
+      if (String(keys[i][0] || '').trim() === key) {
+        sheet.getRange(i + 2, 2).setValue(value);
+        return;
+      }
+    }
+  }
+  sheet.appendRow([key, value]);
+}
+
+function readPayrollMeta() {
+  const sheet = getOrCreateSheet(SHEET_PAYROLL_META, ['Bulan', 'Username', 'Bonus', 'Catatan', 'Dibayar', 'Tanggal Bayar']);
+  const lastRow = sheet.getLastRow();
+  const bonuses = {};
+  const status = {};
+  if (lastRow &lt; 2) return { bonuses: bonuses, status: status };
+  const rows = sheet.getRange(2, 1, lastRow - 1, 6).getValues();
+  for (let i = 0; i &lt; rows.length; i++) {
+    const r = rows[i];
+    const month = String(r[0] || '').trim();
+    const user = String(r[1] || '').trim().toLowerCase();
+    if (!month || !user) continue;
+    if (!bonuses[month]) bonuses[month] = {};
+    if (!status[month]) status[month] = {};
+    bonuses[month][user] = { amount: Number(r[2]) || 0, note: String(r[3] || '') };
+    const paid = (r[4] === true || String(r[4]).toLowerCase() === 'true' || String(r[4]).toLowerCase() === 'ya');
+    status[month][user] = { paid: paid, paidAt: String(r[5] || '') };
+  }
+  return { bonuses: bonuses, status: status };
+}
+
+function upsertPayrollMeta(month, username, bonusAmt, note, paid, paidAt) {
+  const sheet = getOrCreateSheet(SHEET_PAYROLL_META, ['Bulan', 'Username', 'Bonus', 'Catatan', 'Dibayar', 'Tanggal Bayar']);
+  const m = String(month || '').trim();
+  const u = String(username || '').trim().toLowerCase();
+  if (!m || !u) return;
+  const lastRow = sheet.getLastRow();
+  let foundRow = -1;
+  if (lastRow &gt;= 2) {
+    const rows = sheet.getRange(2, 1, lastRow - 1, 2).getValues();
+    for (let i = 0; i &lt; rows.length; i++) {
+      if (String(rows[i][0] || '').trim() === m &amp;&amp; String(rows[i][1] || '').trim().toLowerCase() === u) {
+        foundRow = i + 2;
+        break;
+      }
+    }
+  }
+  const vals = [m, u, Number(bonusAmt) || 0, String(note || ''), Boolean(paid), String(paidAt || '')];
+  if (foundRow &gt; 0) {
+    sheet.getRange(foundRow, 1, 1, 6).setValues([vals]);
+  } else {
+    sheet.appendRow(vals);
+  }
 }
 
 function doPost(e) {
@@ -672,6 +751,28 @@ function doPost(e) {
         }
       }
       return jsonResponse({ status: 'ok', action: 'deleteEmployee', username: targetUser, deleted: deleted });
+    }
+
+    if (action === 'saveConfig') {
+      if (data.locationName !== undefined) upsertConfig('locationName', data.locationName);
+      if (data.lat !== undefined) upsertConfig('lat', data.lat);
+      if (data.lng !== undefined) upsertConfig('lng', data.lng);
+      if (data.radius !== undefined) upsertConfig('radius', data.radius);
+      return jsonResponse({ status: 'ok', action: 'saveConfig' });
+    }
+
+    if (action === 'savePayrollMeta') {
+      upsertPayrollMeta(data.month, data.username, data.bonus, data.note, data.paid, data.paidAt);
+      return jsonResponse({ status: 'ok', action: 'savePayrollMeta' });
+    }
+
+    if (action === 'clearLogs') {
+      const sheetAbsen = getOrCreateSheet(SHEET_ABSENSI, ['Timestamp', 'Tanggal', 'Waktu', 'Username', 'Nama', 'Tipe', 'Jarak (m)', 'Status']);
+      const lastRow = sheetAbsen.getLastRow();
+      if (lastRow &gt;= 2) {
+        sheetAbsen.deleteRows(2, lastRow - 1);
+      }
+      return jsonResponse({ status: 'ok', action: 'clearLogs' });
     }
 
     if (action === 'payroll') {
@@ -742,10 +843,12 @@ function doPost(e) {
 
     const DEFAULT_EMPLOYEES = [
       { username: 'budi', password: '123456', name: 'Budi Santoso', role: 'Karyawan', dailyRate: DEFAULT_RATE },
+      { username: 'siti', password: '123456', name: 'Siti Aminah', role: 'Karyawan', dailyRate: DEFAULT_RATE },
+      { username: 'andi', password: '123456', name: 'Andi Wijaya', role: 'Karyawan', dailyRate: DEFAULT_RATE }
     ];
 
     const DEFAULT_CONFIG = {
-      locationName: 'Bakso Mamina Rajadesa',
+      locationName: 'Outlet Utama',
       lat: -6.4816,
       lng: 106.8541,
       radius: 100,
@@ -864,26 +967,60 @@ function doPost(e) {
       return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
     }
 
-    async function fetchEmployeesFromSheet(sheetUrl, timeoutMs = 6000) {
+    async function fetchAllFromSheet(sheetUrl, timeoutMs = 8000) {
       const cleanUrl = String(sheetUrl || '').trim();
       if (!cleanUrl) return null;
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), timeoutMs);
       try {
         const sep = cleanUrl.includes('?') ? '&' : '?';
-        const res = await fetch(`${cleanUrl}${sep}action=getEmployees&_t=${Date.now()}`, {
+        const res = await fetch(`${cleanUrl}${sep}action=getAll&_t=${Date.now()}`, {
           signal: controller.signal
         });
         const data = await res.json();
-        if (data && data.status === 'ok' && Array.isArray(data.employees)) {
-          return data.employees;
-        }
-        return null;
+        if (!data || data.status !== 'ok') return null;
+        return data;
       } catch (err) {
         return null;
       } finally {
         clearTimeout(timer);
       }
+    }
+
+    function applySheetDataToLocal(data) {
+      if (!data) return;
+      if (Array.isArray(data.employees) && data.employees.length > 0) {
+        saveJSON(STORAGE_KEYS.employees, data.employees);
+      }
+      if (Array.isArray(data.logs)) {
+        saveJSON(STORAGE_KEYS.logs, data.logs);
+      }
+      if (data.config && typeof data.config === 'object') {
+        const prev = getConfig();
+        const merged = {
+          ...prev,
+          locationName: data.config.locationName || prev.locationName,
+          lat: data.config.lat !== undefined && data.config.lat !== '' ? Number(data.config.lat) : prev.lat,
+          lng: data.config.lng !== undefined && data.config.lng !== '' ? Number(data.config.lng) : prev.lng,
+          radius: data.config.radius !== undefined && data.config.radius !== '' ? Number(data.config.radius) : prev.radius
+        };
+        saveJSON(STORAGE_KEYS.config, merged);
+      }
+      if (data.payrollMeta && typeof data.payrollMeta === 'object') {
+        if (data.payrollMeta.bonuses) saveJSON(STORAGE_KEYS.bonuses, data.payrollMeta.bonuses);
+        if (data.payrollMeta.status) saveJSON(STORAGE_KEYS.payrollStatus, data.payrollMeta.status);
+      }
+    }
+
+    function postToSheet(payload) {
+      const cfg = getConfig();
+      if (!cfg.sheetUrl) return;
+      fetch(cfg.sheetUrl, {
+        method: 'POST',
+        mode: 'no-cors',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      }).catch(() => {});
     }
 
     document.getElementById('login-form').addEventListener('submit', async function(e) {
@@ -892,7 +1029,7 @@ function doPost(e) {
       const password = document.getElementById('login-password').value;
       const submitBtn = document.getElementById('login-submit-btn');
 
-      if (username === 'admin' && password === 'admin1@') {
+      if (username === 'admin' && password === 'admin123') {
         currentUser = { username: 'admin', name: 'Administrator', role: 'Admin', isAdmin: true };
         saveJSON(STORAGE_KEYS.session, currentUser);
         initApp();
@@ -908,10 +1045,10 @@ function doPost(e) {
         let employees = getEmployees();
 
         if (cfg.sheetUrl) {
-          const remoteEmployees = await fetchEmployeesFromSheet(cfg.sheetUrl);
-          if (remoteEmployees && remoteEmployees.length > 0) {
-            saveJSON(STORAGE_KEYS.employees, remoteEmployees);
-            employees = remoteEmployees;
+          const remoteData = await fetchAllFromSheet(cfg.sheetUrl);
+          if (remoteData && Array.isArray(remoteData.employees) && remoteData.employees.length > 0) {
+            applySheetDataToLocal(remoteData);
+            employees = remoteData.employees;
           }
         }
 
@@ -959,6 +1096,20 @@ function doPost(e) {
         startEmployeeClock();
         checkLocation();
         renderEmployeeDashboard();
+      }
+
+      const cfg = getConfig();
+      if (cfg.sheetUrl) {
+        fetchAllFromSheet(cfg.sheetUrl).then(remoteData => {
+          if (!remoteData) return;
+          applySheetDataToLocal(remoteData);
+          if (currentUser && currentUser.isAdmin) {
+            loadAdminSettingsForm();
+            renderAdminAll();
+          } else if (currentUser) {
+            renderEmployeeDashboard();
+          }
+        });
       }
     }
 
@@ -1345,7 +1496,19 @@ function doPost(e) {
       bonuses[month][username] = { amount: bonusVal, note: noteVal };
       saveJSON(STORAGE_KEYS.bonuses, bonuses);
 
-      showToast(`Gaji & bonus ${username} disimpan.`);
+      const pStatus = getPayrollStatus();
+      const payInfo = (pStatus[month] && pStatus[month][username]) || { paid: false, paidAt: '' };
+      postToSheet({
+        action: 'savePayrollMeta',
+        month,
+        username,
+        bonus: bonusVal,
+        note: noteVal,
+        paid: payInfo.paid,
+        paidAt: payInfo.paidAt
+      });
+
+      showToast(`Gaji & bonus ${username} disimpan & disinkronkan.`);
       renderPayroll();
     }
 
@@ -1363,6 +1526,18 @@ function doPost(e) {
         showToast(`Gaji ${username} ditandai Sudah Dibayar.`);
       }
       saveJSON(STORAGE_KEYS.payrollStatus, pStatus);
+      const bonuses = getBonuses();
+      const b = (bonuses[month] && bonuses[month][username]) || { amount: 0, note: '' };
+      const updated = pStatus[month][username];
+      postToSheet({
+        action: 'savePayrollMeta',
+        month,
+        username,
+        bonus: Number(b.amount || 0),
+        note: b.note || '',
+        paid: updated.paid,
+        paidAt: updated.paidAt
+      });
       renderPayroll();
     }
 
@@ -1471,9 +1646,10 @@ function doPost(e) {
     function clearAllLogs() {
       if (!confirm('Hapus seluruh log absensi?')) return;
       saveJSON(STORAGE_KEYS.logs, []);
+      postToSheet({ action: 'clearLogs' });
       renderAdminRekap();
       renderPayroll();
-      showToast('Log absensi telah dikosongkan.');
+      showToast('Log absensi dikosongkan (lokal & Sheet).');
     }
 
     async function syncEmployeesFromSheet() {
@@ -1482,11 +1658,12 @@ function doPost(e) {
         showToast('Isi URL Web App Google Sheets terlebih dahulu di tab Lokasi & Google Sheets.', true);
         return;
       }
-      const remoteEmployees = await fetchEmployeesFromSheet(cfg.sheetUrl, 10000);
-      if (remoteEmployees) {
-        saveJSON(STORAGE_KEYS.employees, remoteEmployees);
+      const remoteData = await fetchAllFromSheet(cfg.sheetUrl, 10000);
+      if (remoteData && Array.isArray(remoteData.employees)) {
+        applySheetDataToLocal(remoteData);
+        loadAdminSettingsForm();
         renderAdminAll();
-        showToast(`Berhasil sinkron ${remoteEmployees.length} karyawan dari Google Sheet.`);
+        showToast(`Berhasil sinkron ${remoteData.employees.length} karyawan, log & pengaturan dari Google Sheet.`);
       } else {
         showToast('Gagal menarik data dari Google Sheet.', true);
       }
@@ -1588,7 +1765,14 @@ function doPost(e) {
       cfg.lng = Number(document.getElementById('cfg-lng').value);
       cfg.radius = Number(document.getElementById('cfg-radius').value);
       saveJSON(STORAGE_KEYS.config, cfg);
-      showToast('Lokasi permanen berhasil disimpan!');
+      postToSheet({
+        action: 'saveConfig',
+        locationName: cfg.locationName,
+        lat: cfg.lat,
+        lng: cfg.lng,
+        radius: cfg.radius
+      });
+      showToast('Lokasi permanen disimpan & disinkronkan ke Sheet!');
     });
 
     document.getElementById('sheet-form').addEventListener('submit', function(e) {
